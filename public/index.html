@@ -268,7 +268,7 @@
         border-radius: 12px;
         cursor: pointer;
       }
-      .export-btn:hover { transform: translateY(-1px); border-color: rgba(124,156,255,0.4); }
+      .export-btn:enabled:hover { transform: translateY(-1px); border-color: rgba(124,156,255,0.4); }
 
       .scenario-list {
         display: grid;
@@ -287,7 +287,7 @@
         gap: 6px;
         font-weight: 600;
       }
-      .scenario-btn:hover {
+      .scenario-btn:enabled:hover {
         transform: translateY(-1px);
         border-color: rgba(124,156,255,0.4);
         box-shadow: 0 12px 24px rgba(124,156,255,0.16);
@@ -703,7 +703,7 @@
                 <h3>아이디어 한 단락</h3>
                 <span class="badge">Free-form Pitch</span>
               </div>
-              <div id="error" class="error hidden" style="margin-bottom: 14px;"></div>
+              <div id="error" class="error hidden" role="alert" style="margin-bottom: 14px;"></div>
               <div class="field" style="margin-bottom: 14px;">
                 <label>데모 시나리오 (한 번 클릭하면 바로 심사 시작)</label>
                 <div id="scenario-list" class="scenario-list"></div>
@@ -747,12 +747,12 @@
                   <div id="stepper" class="stepper"></div>
                   <div id="panel-strip" class="panel-strip"></div>
                   <div class="export-row">
-                    <button id="export-json" class="export-btn">결과 JSON 다운로드</button>
-                    <button id="export-md" class="export-btn">Markdown 리포트 복사</button>
+                    <button id="export-json" class="export-btn" disabled>결과 JSON 다운로드</button>
+                    <button id="export-md" class="export-btn" disabled>Markdown 리포트 복사</button>
                   </div>
                 </div>
 
-                <div class="surface">
+                <div class="surface hidden" data-evaluation-result>
                   <div class="summary-grid">
                     <div class="metric-card">
                       <div class="metric-label">Overall Score</div>
@@ -809,7 +809,7 @@
                   <div id="transcript" class="transcript"></div>
                 </div>
 
-                <div class="section-grid">
+                <div class="section-grid hidden" data-evaluation-result>
                   <div class="surface">
                     <div class="surface-title">
                       <h3>Agent Scorecards</h3>
@@ -854,12 +854,19 @@
       const sessionUser = document.getElementById('session-user');
       const welcomeCopy = document.getElementById('welcome-copy');
       const form = document.getElementById('idea-form');
+      const submitBtn = form.querySelector('button[type="submit"]');
+      const submitLabel = submitBtn.textContent;
+      const pitchFields = form.querySelectorAll('input, textarea');
       const fillDemoBtn = document.getElementById('fill-demo');
+      const scenarioList = document.getElementById('scenario-list');
       const errorBox = document.getElementById('error');
       const serverModeEl = document.getElementById('server-mode');
       const resultEmpty = document.getElementById('result-empty');
       const resultWrap = document.getElementById('result-wrap');
       const transcriptEl = document.getElementById('transcript');
+      const resultSections = resultWrap.querySelectorAll('[data-evaluation-result]');
+      const exportButtons = resultWrap.querySelectorAll('.export-btn');
+      let evaluationPending = false;
 
       const storageKey = 'startup-jury-demo-user';
 
@@ -911,16 +918,16 @@
       }
 
       function renderScenarios() {
-        const container = document.getElementById('scenario-list');
-        if (!container) return;
-        container.innerHTML = scenarioPresets.map((scenario, index) => `
+        scenarioList.innerHTML = scenarioPresets.map((scenario, index) => `
           <button type="button" class="scenario-btn" data-index="${index}">
             <div class="scenario-title"><span class="scenario-emoji">${scenario.emoji || '🚀'}</span> ${scenario.title}</div>
             <div class="scenario-desc">${scenario.desc || scenario.description || ''}</div>
           </button>
         `).join('');
-        container.querySelectorAll('.scenario-btn').forEach((btn) => {
+        scenarioList.querySelectorAll('.scenario-btn').forEach((btn) => {
+          btn.disabled = evaluationPending;
           btn.addEventListener('click', () => {
+            if (evaluationPending) return;
             const idx = Number(btn.dataset.index);
             const scenario = scenarioPresets[idx];
             if (!scenario) return;
@@ -1001,6 +1008,22 @@
       }
 
       let latestEvaluation = null;
+
+      function setEvaluationPending(pending) {
+        evaluationPending = pending;
+        form.setAttribute('aria-busy', String(pending));
+        submitBtn.disabled = pending;
+        submitBtn.textContent = pending ? '패널 소집 중...' : submitLabel;
+        pitchFields.forEach((field) => { field.readOnly = pending; });
+        fillDemoBtn.disabled = pending;
+        scenarioList.querySelectorAll('.scenario-btn').forEach((button) => { button.disabled = pending; });
+      }
+
+      function showEvaluation(data) {
+        latestEvaluation = data;
+        resultSections.forEach((section) => section.classList.toggle('hidden', !data));
+        exportButtons.forEach((button) => { button.disabled = !data; });
+      }
 
       function buildMarkdownReport(data) {
         const lines = [];
@@ -1316,10 +1339,6 @@
       }
 
       async function renderResult(data) {
-        latestEvaluation = data;
-        resultEmpty.classList.add('hidden');
-        resultWrap.classList.remove('hidden');
-
         document.getElementById('overall-score').textContent = data.finalAssessment.overallScore;
         document.getElementById('overall-verdict').textContent = data.finalAssessment.investmentVerdict.toUpperCase();
         document.getElementById('moderator-confidence').textContent = data.moderator.confidence;
@@ -1345,6 +1364,7 @@
         renderPanelStrip(data.evaluations || [], data.debate || []);
         renderAgents(data.evaluations || []);
         renderDebate(data.debate || []);
+        showEvaluation(data);
         await renderTranscript(data.transcript || []);
         renderStepper(stepDefs.length - 1);
         await sleep(200);
@@ -1353,21 +1373,20 @@
 
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
+        if (evaluationPending) return;
         errorBox.classList.add('hidden');
         const formData = new FormData(form);
         const payload = Object.fromEntries(formData.entries());
         if (!payload.notes) delete payload.notes;
 
-        const submitBtn = form.querySelector('button[type="submit"]');
-        const originalText = submitBtn.textContent;
-        submitBtn.disabled = true;
-        submitBtn.textContent = '패널 소집 중...';
+        setEvaluationPending(true);
+        showEvaluation(null);
 
         resultEmpty.classList.add('hidden');
         resultWrap.classList.remove('hidden');
         renderStepper(0);
         document.getElementById('panel-strip').innerHTML = '';
-        transcriptEl.innerHTML = '<div style="color: var(--muted);">에이전트들이 입장하고 토론을 준비 중입니다...</div>';
+        transcriptEl.innerHTML = '<div role="status" style="color: var(--muted);">에이전트들이 입장하고 토론을 준비 중입니다...</div>';
 
         try {
           renderStepper(1);
@@ -1380,12 +1399,13 @@
           if (!res.ok) throw new Error(data?.error || '요청 실패');
           await renderResult(data);
         } catch (err) {
+          showEvaluation(null);
+          resultWrap.classList.add('hidden');
+          resultEmpty.classList.remove('hidden');
           errorBox.classList.remove('hidden');
           errorBox.textContent = err.message || '알 수 없는 오류가 발생했습니다.';
-          renderStepper(-1);
         } finally {
-          submitBtn.disabled = false;
-          submitBtn.textContent = originalText;
+          setEvaluationPending(false);
         }
       });
 
